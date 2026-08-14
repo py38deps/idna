@@ -3,11 +3,13 @@
 Invoked via ``python -m idna``. See :func:`main` for the entry point.
 """
 
+from __future__ import annotations
+
 import argparse
 import sys
 from collections.abc import Iterable
 from itertools import chain
-from typing import IO, Optional
+from typing import IO
 
 from . import IDNAError, decode, encode
 from .core import _alabel_prefix, _unicode_dots_re
@@ -91,7 +93,7 @@ def _convert_one(domain: str, mode: str, uts46: bool) -> bool:
     return True
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     """Entry point for ``python -m idna``.
 
     When more than one domain is supplied (via positional arguments or
