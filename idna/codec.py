@@ -19,7 +19,7 @@ class Codec(codecs.Codec):
 
     def encode(self, data: str, errors: str = "strict") -> tuple[bytes, int]:  # ty: ignore[invalid-method-override]
         if errors != "strict":
-            raise IDNAError(f'Unsupported error handling "{errors}"')
+            raise IDNAError(f'Unsupported error handling "{errors}"', code="unsupported_errors")
 
         if not data:
             return b"", 0
@@ -28,7 +28,7 @@ class Codec(codecs.Codec):
 
     def decode(self, data: bytes, errors: str = "strict") -> tuple[str, int]:  # ty: ignore[invalid-method-override]
         if errors != "strict":
-            raise IDNAError(f'Unsupported error handling "{errors}"')
+            raise IDNAError(f'Unsupported error handling "{errors}"', code="unsupported_errors")
 
         if not data:
             return "", 0
@@ -50,7 +50,7 @@ class IncrementalEncoder(codecs.BufferedIncrementalEncoder):
 
     def _buffer_encode(self, data: str, errors: str, final: bool) -> tuple[bytes, int]:  # ty: ignore[invalid-method-override]
         if errors != "strict":
-            raise IDNAError(f'Unsupported error handling "{errors}"')
+            raise IDNAError(f'Unsupported error handling "{errors}"', code="unsupported_errors")
 
         if not data:
             return b"", 0
@@ -75,7 +75,6 @@ class IncrementalEncoder(codecs.BufferedIncrementalEncoder):
                 size += 1
             size += len(label)
 
-        # Join with U+002E
         result_bytes = b".".join(result) + trailing_dot
         size += len(trailing_dot)
         return result_bytes, size
@@ -93,13 +92,16 @@ class IncrementalDecoder(codecs.BufferedIncrementalDecoder):
 
     def _buffer_decode(self, data: Any, errors: str, final: bool) -> tuple[str, int]:  # ty: ignore[invalid-method-override]
         if errors != "strict":
-            raise IDNAError(f'Unsupported error handling "{errors}"')
+            raise IDNAError(f'Unsupported error handling "{errors}"', code="unsupported_errors")
 
         if not data:
             return ("", 0)
 
         if not isinstance(data, str):
-            data = str(data, "ascii")
+            try:
+                data = str(data, "ascii")
+            except UnicodeDecodeError as err:
+                raise IDNAError("Invalid ASCII in A-label", code="invalid_ascii") from err
 
         labels = _unicode_dots_re.split(data)
         trailing_dot = ""

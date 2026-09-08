@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-import argparse, collections, datetime, os, re, sys
+import argparse, collections, datetime, os, re, sys, tempfile
 from urllib.request import urlopen
 
 # Use intranges.intranges_from_list() from the sibling idna directory
@@ -8,6 +8,7 @@ sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__f
 from intranges import intranges_from_list
 
 PREFERRED_VERSION = "17.0.0"
+DOWNLOAD_TIMEOUT = 60  # seconds, per file
 UCD_URL = "https://www.unicode.org/Public/{version}/ucd/{filename}"
 UTS46_URL = "https://www.unicode.org/Public/{version}/idna/{filename}"
 
@@ -89,6 +90,45 @@ def unicode_fixup(string):
         lambda match: chr((ord(match.group(0)[0]) - 0xD800) * 0x400 + ord(match.group(0)[1]) - 0xDC00 + 0x10000),
         _RE_UNICODE.sub(lambda match: chr(int(match.group(1), 16)), string),
     )
+
+
+def stable_repr(string, ucdata, quote="'"):
+    """Return a Python literal for ``string`` that does not depend on the host interpreter.
+
+    Mirrors ``str.__repr__`` (quote selection, escapes) but decides whether a
+    non-ASCII codepoint is printable from the UCD version being processed rather
+    than from the running Python's ``unicodedata``, so the generated files are
+    byte-identical no matter which Python regenerates them. ``quote`` selects
+    the preferred quote character; the other one is used if that avoids escaping.
+    """
+    other = '"' if quote == "'" else "'"
+    if quote in string and other not in string:
+        quote, other = other, quote
+    out = [quote]
+    for ch in string:
+        cp = ord(ch)
+        if ch == quote or ch == "\\":
+            out.append("\\" + ch)
+        elif ch == "\t":
+            out.append("\\t")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif cp < 0x20 or cp == 0x7F:
+            out.append("\\x{:02x}".format(cp))
+        elif cp < 0x7F:
+            out.append(ch)
+        elif ucdata.printable(cp):
+            out.append(ch)
+        elif cp <= 0xFF:
+            out.append("\\x{:02x}".format(cp))
+        elif cp <= 0xFFFF:
+            out.append("\\u{:04x}".format(cp))
+        else:
+            out.append("\\U{:08x}".format(cp))
+    out.append(quote)
+    return "".join(out)
 
 
 class UnicodeVersion(object):
@@ -281,15 +321,15 @@ class UnicodeData(object):
 
     def _ucdfile(self, filename, urlbase=UCD_URL):
         if self.source:
-            f = open("{}/{}".format(self.source, filename))
-            return f.read()
+            with open("{}/{}".format(self.source, filename)) as f:
+                return f.read()
         else:
             cache_file = None
             if self.cache:
                 cache_file = os.path.expanduser("{}/{}/{}".format(self.cache, self.version.tag, filename))
                 if os.path.isfile(cache_file):
-                    f = open(cache_file)
-                    return f.read()
+                    with open(cache_file) as f:
+                        return f.read()
 
             version_path = self.version.tag
             if version_path == "latest":
@@ -298,16 +338,37 @@ class UnicodeData(object):
                 version=version_path,
                 filename=filename,
             )
-            content = urlopen(url).read().decode("utf-8")
+            with urlopen(url, timeout=DOWNLOAD_TIMEOUT) as response:
+                content = response.read().decode("utf-8")
 
             if cache_file:
-                if not os.path.isdir(os.path.dirname(cache_file)):
-                    os.makedirs(os.path.dirname(cache_file))
-                f = open(cache_file, "wb")
-                f.write(content.encode("utf-8"))
-                f.close()
+                # Write to a temporary file alongside the cache file and rename
+                # it into place, so an interrupted run cannot leave a truncated
+                # file that later runs would trust as the real thing.
+                cache_dir = os.path.dirname(cache_file)
+                os.makedirs(cache_dir, exist_ok=True)
+                fd, tmp_file = tempfile.mkstemp(dir=cache_dir, prefix=os.path.basename(filename) + ".")
+                try:
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(content.encode("utf-8"))
+                    os.replace(tmp_file, cache_file)
+                except BaseException:
+                    os.unlink(tmp_file)
+                    raise
 
             return str(content)
+
+    def printable(self, cp):
+        """Whether ``str.__repr__`` would emit codepoint ``cp`` literally.
+
+        CPython treats every codepoint in general categories C* and Z* as
+        non-printable, except U+0020 SPACE; unassigned codepoints (absent from
+        UnicodeData.txt) are category Cn and therefore non-printable.
+        """
+        if cp == 0x20:
+            return True
+        fields = self.ucd_data.get(cp)
+        return fields is not None and fields[1][0] not in ("C", "Z")
 
     def codepoints(self):
         for i in range(0, self.max + 1):
@@ -585,14 +646,14 @@ def uts46_ranges(ucdata):
 def uts46_libdata(ucdata):
     yield "# This file is automatically generated by tools/idna-data\n"
     yield "from __future__ import annotations\n"
-    yield "from array import array"
+    yield "from array import array\n"
     yield '"""IDNA Mapping Table from UTS46."""\n\n'
 
     yield '__version__ = "{}"\n'.format(ucdata.version)
 
     rows = list(uts46_ranges(ucdata))
 
-    yield 'uts46_starts: array[int] = array('
+    yield "uts46_starts: array[int] = array("
     yield '    "I",'
     yield "    ("
     for cp, _status, _mapping in rows:
@@ -618,7 +679,7 @@ def uts46_libdata(ucdata):
         if mapping is None:
             yield "    None,"
         else:
-            yield "    {!r},".format(mapping)
+            yield "    {},".format(stable_repr(mapping, ucdata, quote='"'))
     yield ")"
 
 
@@ -745,61 +806,24 @@ def uts46_tests(ucdata):
 
         yield "    def test_uts46_{}(self):".format(lineno)
 
+        source_repr = stable_repr(source, ucdata)
         if to_unicode_status == "[]" and not nv8:
             yield (
-                "        self.assertEqual(idna.decode({}, uts46=True, strict=True), {})".format(repr(source), repr(to_unicode))
+                "        self.assertEqual(idna.decode({}, uts46=True, strict=True), {})".format(
+                    source_repr, stable_repr(to_unicode, ucdata)
+                )
             )
         else:
-            yield ("        self.assertRaises(idna.IDNAError, idna.decode, {}, strict=True)".format(repr(source)))
+            yield ("        self.assertRaises(idna.IDNAError, idna.decode, {}, strict=True)".format(source_repr))
         if to_ascii_status == "[]" and not nv8:
             yield (
-                "        self.assertEqual(idna.encode({}, uts46=True, strict=True), b{})".format(repr(source), repr(to_ascii))
+                "        self.assertEqual(idna.encode({}, uts46=True, strict=True), b{})".format(
+                    source_repr, stable_repr(to_ascii, ucdata)
+                )
             )
         else:
-            yield ("        self.assertRaises(idna.IDNAError, idna.encode, {}, strict=True)".format(repr(source)))
+            yield ("        self.assertRaises(idna.IDNAError, idna.encode, {}, strict=True)".format(source_repr))
         yield ""
-
-
-#        self.assertEqual(idna.uts46_remap("A_", std3_rules=False), "a_")
-#        self.assertRaises(idna.InvalidCodepoint, idna.uts46_remap, "A_", std3_rules=True)
-
-
-"""
-    try:
-            output = idna.decode(source, uts46=True, strict=True)
-            if to_unicode_status != "[]":
-                self.fail("decode() did not emit required error {} for {}".format(to_unicode, repr(source)))
-            self.assertEqual(output, to_unicode, "unexpected decode() output")
-        except (idna.IDNAError, UnicodeError, ValueError) as exc:
-            if str(exc).startswith("Unknown"):
-                raise unittest.SkipTest("Test requires support for a newer version of Unicode than this Python supports")
-            if to_unicode_status == "[]":
-                raise
-
-        try:
-            output = idna.encode(source, uts46=True, strict=True).decode("ascii")
-            if to_ascii_status != "[]":
-                self.fail("encode() did not emit required error {} for {}".format(to_ascii_status, repr(source)))
-            self.assertEqual(output, to_ascii, "unexpected encode() output")
-        except (idna.IDNAError, UnicodeError, ValueError) as exc:
-            if str(exc).startswith("Unknown"):
-                raise unittest.SkipTest("Test requires support for a newer version of Unicode than this Python supports")
-            if to_ascii_status == "[]":
-                raise
-
-        try:
-            output = idna.encode(source, uts46=True, strict=True, transitional=True).decode("ascii")
-            if to_ascii_t_status != "[]":
-                self.fail(
-                    "encode(transitional=True) did not emit required error {} for {}".format(to_ascii_t_status, repr(source))
-                )
-            self.assertEqual(output, to_ascii_t, "unexpected encode() output")
-        except (idna.IDNAError, UnicodeError, ValueError) as exc:
-            if str(exc).startswith("Unknown"):
-                raise unittest.SkipTest("Test requires support for a newer version of Unicode than this Python supports")
-            if to_ascii_t_status == "[]":
-                raise
-"""
 
 
 def make_libdata(args, ucdata):
@@ -840,11 +864,6 @@ def main():
     parser.add_argument("--test-dir", type=str, default=None, help="Where to export test files (defaults to --dir)")
     parser.add_argument("--cache", type=str, default=None, help="Where to cache Unicode data")
     parser.add_argument("--no-cache", action="store_true", help="Don't cache Unicode data")
-    libdata = parser.add_argument_group("make-libdata", "Make module data for Python IDNA library")
-
-    tables = parser.add_argument_group("make-table", "Make IANA-style reference table")
-
-    codepoint = parser.add_argument_group("codepoint", "Display related data for given codepoint (e.g. U+0061)")
 
     args = parser.parse_args()
 
