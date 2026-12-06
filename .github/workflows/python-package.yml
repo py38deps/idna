@@ -84,7 +84,14 @@ jobs:
             gil: '0'
           - python-version: '3.15t'
             gil: '0'
-    runs-on: ubuntu-latest
+          # actions/python-versions publishes no Python 3.8 or 3.9 build for
+          # Ubuntu 26.04, which ubuntu-latest now points at, so keep these two
+          # on the newest image that still carries them.
+          - python-version: '3.8'
+            os: ubuntu-24.04
+          - python-version: '3.9'
+            os: ubuntu-24.04
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
     steps:
     - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
     - name: Set up Python ${{ matrix.python-version }}
