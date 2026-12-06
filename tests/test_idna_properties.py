@@ -17,7 +17,6 @@ import os
 import unicodedata
 import unittest
 import warnings
-from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
 from hypothesis import HealthCheck, example, given, settings
@@ -264,7 +263,7 @@ class DifferentialTests(unittest.TestCase):
 def _split(data: Any, cuts: list[int]) -> list[Any]:
     """Split ``data`` at the given (unordered, possibly repeated) offsets."""
     points = [0, *sorted(min(c, len(data)) for c in cuts), len(data)]
-    return [data[i:j] for i, j in pairwise(points)]
+    return [data[i:j] for i, j in zip(points, points[1:])]
 
 
 class IntrangesTests(unittest.TestCase):
