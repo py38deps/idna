@@ -75,6 +75,7 @@ jobs:
           - '3.13'
           - '3.14'
           - '3.15'
+          - '3.16-dev'
           - 'pypy-3.11'
         include:
           # Free-threaded builds, run with the GIL disabled; the suite checks
@@ -83,6 +84,8 @@ jobs:
           - python-version: '3.14t'
             gil: '0'
           - python-version: '3.15t'
+            gil: '0'
+          - python-version: '3.16t-dev'
             gil: '0'
           # actions/python-versions publishes no Python 3.8 or 3.9 build for
           # Ubuntu 26.04, which ubuntu-latest now points at, so keep these two

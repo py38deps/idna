@@ -1,5 +1,13 @@
 # History
 
+## 3.22 (2026-12-10)
+
+- Apply the Bidi Rule to every label of a domain name with a
+  right-to-left label.
+- Classify A-labels with a leading Punycode delimiter consistently
+  on Python 3.16.
+- Improved error handling for certain malformed inputs.
+
 ## 3.21 (2026-12-03)
 
 - Raise the minimum supported Python version to 3.10
